@@ -10,7 +10,8 @@ bool timebase_initialize(void);
 /* Milliseconds since reset. Subtract timestamps using unsigned arithmetic. */
 uint32_t timebase_millis(void);
 
-/* Sleep the CPU until an interrupt, usually the next SysTick. */
+/* Keep the CPU awake while a debugger is attached for background SRAM reads.
+ * Otherwise sleep until an interrupt, usually the next SysTick. */
 void timebase_idle(void);
 
 #endif

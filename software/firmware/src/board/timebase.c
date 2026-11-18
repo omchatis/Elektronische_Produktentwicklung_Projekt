@@ -31,5 +31,13 @@ uint32_t timebase_millis(void)
 
 void timebase_idle(void)
 {
+    /* Background SWD reads on this setup returned repeated RAM words while
+     * the core entered and left WFI sleep. Keep it awake during debugging
+     * so Live Watch can read SRAM reliably. This increases debug-session power. */
+    bool debugger_attached = (CoreDebug->DHCSR & CoreDebug_DHCSR_C_DEBUGEN_Msk) != 0U;
+    if (debugger_attached)
+    {
+        return;
+    }
     __WFI();
 }

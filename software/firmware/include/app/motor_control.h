@@ -52,13 +52,17 @@ typedef struct
     motor_kt_sample_t samples[MOTOR_KT_TRACE_CAPACITY];
 } motor_kt_trace_t;
 
-/* The debugger sets the stop and pause flags. Firmware writes the results.
+/* The debugger sets the requested command, stop, and pause fields. Firmware
+ * writes the results. Commands use a 0 to 511 drive scale, not target RPM.
  * Stop acknowledgement means the speed-zero writes succeeded. The current
  * peak is the highest sampled readback, which can miss short spikes. */
 typedef struct
 {
     bool stop_requested;
     bool pause_after_wake;
+    uint16_t requested_speed_command; /* Initialized from the profile. Zero stops this run. */
+    uint16_t applied_speed_command; /* Last successful command write; zero before wake. */
+    bool speed_request_invalid; /* Above 511: keep the previous command. */
     motor_state_t state;
     bool stop_acknowledged;
     uint8_t status;
@@ -74,7 +78,7 @@ typedef struct
     uint16_t current_raw_min;
     uint16_t current_raw_max;
     uint32_t supply_mv;
-    uint8_t speed_command;
+    uint8_t speed_command; /* Driver readback on its separate 0 to 255 scale. */
     uint8_t buffered_command;
     drv10975_config_snapshot_t config;
     uint8_t last_driver_register;
@@ -106,6 +110,7 @@ typedef struct
     uint32_t wait_ms;
     uint32_t wake_started_ms;
     uint32_t drive_started_ms;
+    uint16_t applied_speed_command; /* Private copy; debugger result edits do not change control. */
 } motor_control_t;
 
 /* Bind one motor to initialized board hardware, a profile, and debug state.
@@ -113,8 +118,10 @@ typedef struct
 void motor_control_begin(motor_control_t *motor, motor_board_t *board,
                          const motor_profile_t *profile, volatile motor_debug_t *debug);
 
-/* Advance one stage or poll once when its deadline is due. Hardware waits
- * inside I2C are bounded. Call repeatedly from the foreground loop. */
+/* Advance one stage or poll once when its deadline is due. Apply changed
+ * speed requests after a successful monitoring poll. Zero or stop_requested
+ * ends this run; requests never restart an idle or faulted controller.
+ * Hardware waits inside I2C are bounded. Call from the foreground loop. */
 void motor_control_service(motor_control_t *motor);
 
 #endif

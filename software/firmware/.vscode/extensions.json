@@ -1,0 +1,10 @@
+{
+    "recommendations": [
+        "platformio.platformio-ide",
+        "marus25.cortex-debug"
+    ],
+    "unwantedRecommendations": [
+        "ms-vscode.cpptools-extension-pack",
+        "pioarduino.pioarduino-ide"
+    ]
+}

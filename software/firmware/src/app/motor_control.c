@@ -28,6 +28,10 @@ void motor_control_begin(motor_control_t *motor, motor_board_t *board,
     motor->debug = debug;
     motor->driver.bus = motor_board_i2c(board);
     motor->driver.address = DRV10975_I2C_ADDRESS;
+    motor->applied_speed_command = 0;
+    debug->requested_speed_command = profile->speed_command;
+    debug->applied_speed_command = 0;
+    debug->speed_request_invalid = false;
     debug->state = MOTOR_INITIALIZING;
     debug->current_raw_min = UINT16_MAX;
     debug->kt_trace.count = 0;
@@ -59,6 +63,20 @@ static motor_i2c_failure_t capture_i2c_failure(const motor_control_t *motor)
     return failure;
 }
 
+static bool write_speed_command(motor_control_t *motor, uint16_t command)
+{
+    bool written = drv10975_set_speed(&motor->driver, command);
+    if (!written)
+    {
+        return false;
+    }
+
+    /* Publish only after both command bytes were successfully sent. */
+    motor->applied_speed_command = command;
+    motor->debug->applied_speed_command = command;
+    return true;
+}
+
 static void finish_motor(motor_control_t *motor, motor_state_t result)
 {
     volatile motor_debug_t *debug = motor->debug;
@@ -73,7 +91,7 @@ static void finish_motor(motor_control_t *motor, motor_state_t result)
     motor_board_disarm_fg(motor->board);
     debug->closed_loop_fg_edges = motor_board_fg_edges(motor->board);
 
-    bool stopped = drv10975_set_speed(&motor->driver, 0);
+    bool stopped = write_speed_command(motor, 0);
     debug->stop_acknowledged = stopped;
     if (!stopped)
     {
@@ -104,6 +122,9 @@ static void complete_wake(motor_control_t *motor, bool ready)
         return;
     }
 
+    /* Taking control includes a successful speed-zero write. */
+    motor->applied_speed_command = 0;
+    motor->debug->applied_speed_command = 0;
     motor_board_set_speed_pin(motor->board, false);
     motor->stage = MOTOR_STAGE_CONFIGURE;
 }
@@ -209,15 +230,21 @@ static void configure_motor(motor_control_t *motor)
     schedule_stage(motor, MOTOR_STAGE_WAIT_TO_START, delay_ms);
 }
 
-static void start_motor(motor_control_t *motor)
+static void start_motor(motor_control_t *motor, uint16_t requested_command)
 {
     if (!stage_is_due(motor))
     {
         return;
     }
 
+    /* An invalid startup request waits here until the debugger corrects it. */
+    if (requested_command > DRV10975_MAX_SPEED_COMMAND)
+    {
+        return;
+    }
+
     motor_board_arm_fg(motor->board);
-    bool command_written = drv10975_set_speed(&motor->driver, motor->profile->speed_command);
+    bool command_written = write_speed_command(motor, requested_command);
     if (!command_written)
     {
         finish_motor(motor, MOTOR_I2C_ERROR);
@@ -285,7 +312,7 @@ static void record_kt_sample(const motor_control_t *motor, uint16_t kt_raw)
     }
 }
 
-static void monitor_motor(motor_control_t *motor)
+static void monitor_motor(motor_control_t *motor, uint16_t requested_command)
 {
     if (!stage_is_due(motor))
     {
@@ -330,6 +357,20 @@ static void monitor_motor(motor_control_t *motor)
         finish_motor(motor, MOTOR_OVERSPEED);
         return;
     }
+
+    /* Check faults and overspeed before applying a change. Unchanged or
+     * invalid requests cause no command writes; telemetry still runs. */
+    bool request_valid = requested_command <= DRV10975_MAX_SPEED_COMMAND;
+    bool command_changed = requested_command != motor->applied_speed_command;
+    if (request_valid && command_changed)
+    {
+        bool command_written = write_speed_command(motor, requested_command);
+        if (!command_written)
+        {
+            finish_motor(motor, MOTOR_I2C_ERROR);
+            return;
+        }
+    }
     schedule_stage(motor, MOTOR_STAGE_MONITOR, MOTOR_POLL_DELAY_MS);
 }
 
@@ -339,7 +380,11 @@ void motor_control_service(motor_control_t *motor)
     {
         return;
     }
-    if (motor->debug->stop_requested)
+    /* Use one snapshot so validation and the I2C write use the same value,
+     * even if a debugger edits the request while the target is running. */
+    uint16_t requested_command = motor->debug->requested_speed_command;
+    motor->debug->speed_request_invalid = requested_command > DRV10975_MAX_SPEED_COMMAND;
+    if (motor->debug->stop_requested || requested_command == 0U)
     {
         finish_motor(motor, MOTOR_STOP_REQUESTED);
         return;
@@ -357,10 +402,10 @@ void motor_control_service(motor_control_t *motor)
             configure_motor(motor);
             break;
         case MOTOR_STAGE_WAIT_TO_START:
-            start_motor(motor);
+            start_motor(motor, requested_command);
             break;
         case MOTOR_STAGE_MONITOR:
-            monitor_motor(motor);
+            monitor_motor(motor, requested_command);
             break;
         default:
             finish_motor(motor, MOTOR_CONFIGURATION_ERROR);

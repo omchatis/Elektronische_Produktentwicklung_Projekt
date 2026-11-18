@@ -9,7 +9,7 @@ const motor_profile_t motor1_profile = {
      * KEEP uses whatever the driver already has loaded for that field. */
     .registers = {
         .MotorParam1 = { /* 0x20 */
-            .DoubleFreq = 0b0, /* PWM output frequency, 25 kHz. */
+            .DoubleFreq = 0b1, /* PWM output frequency, 50 kHz. */
             .Rm = 0b0101000, /* Phase resistance, 0.2352 ohm. Measured 0.482 ohm phase to phase. */
         },
         .MotorParam2 = { /* 0x21 */
@@ -18,7 +18,7 @@ const motor_profile_t motor1_profile = {
         },
         .MotorParam3 = { /* 0x22 */
             .CtrlAdvMd = 0b0, /* Fixed commutation advance time. */
-            .TCtrlAdv = 0b1001001, /* Commutation advance, 360 us. */
+            .TCtrlAdv = 0b0101100, /* Commutation advance, 120 us. */
         },
         .SysOpt1 = { /* 0x23 */
             .ISDThr = DRV10975_KEEP, /* Initial speed detection threshold. */
@@ -29,13 +29,13 @@ const motor_profile_t motor1_profile = {
         },
         .SysOpt2 = { /* 0x24 */
             .OpenLCurr = 0b10, /* Open-loop current setting, 0.8 A. */
-            .OpLCurrRt = 0b011, /* Open-loop drive voltage ramp, 0.7 VCC/s. */
+            .OpLCurrRt = 0b111, /* Open-loop drive voltage ramp, 0.023 VCC/s. */
             .BrkDoneThr = 0b000, /* Startup braking disabled. */
         },
         .SysOpt3 = { /* 0x25 */
             .CtrlCoef = 0b11, /* Closed-loop control coefficient, 1. */
-            .StAccel2 = 0b110, /* Second-order open-loop acceleration, 0.66 Hz/s^2. */
-            .StAccel = 0b110, /* First-order open-loop acceleration, 0.9 Hz/s. */
+            .StAccel2 = 0b111, /* Second-order open-loop acceleration, 0.22 Hz/s^2. */
+            .StAccel = 0b111, /* First-order open-loop acceleration, 0.3 Hz/s. */
         },
         .SysOpt4 = { /* 0x26 */
             .Op2ClsThr = 0b10011, /* Handoff threshold, 51.2 electrical Hz (512 RPM with six pole pairs). */

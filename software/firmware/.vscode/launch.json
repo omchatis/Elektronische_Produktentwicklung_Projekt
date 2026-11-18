@@ -1,0 +1,45 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "Encoder Live Watch",
+            "type": "cortex-debug",
+            "request": "launch",
+            "servertype": "openocd",
+            "cwd": "${workspaceFolder}",
+            "executable": "${workspaceFolder}/.pio/build/laser_g431/firmware.elf",
+            "armToolchainPath": "${config:cortex-debug.armToolchainPath}",
+            "gdbPath": "${config:cortex-debug.armToolchainPath}/arm-none-eabi-gdb",
+            "serverpath": "${userHome}/.platformio/packages/tool-openocd/bin/openocd",
+            "searchDir": [
+                "${userHome}/.platformio/packages/tool-openocd/openocd/scripts"
+            ],
+            "configFiles": [
+                "target/stm32g4x.cfg"
+            ],
+            "openOCDLaunchCommands": [
+                "adapter speed 100",
+                "reset_config srst_only srst_nogate connect_assert_srst"
+            ],
+            "svdFile": "${userHome}/.platformio/platforms/ststm32/misc/svd/STM32G431xx.svd",
+            "runToEntryPoint": "main",
+            "liveWatch": {
+                "enabled": true,
+                "samplesPerSecond": 5
+            },
+            "preLaunchTask": "Prepare Encoder Live Watch",
+            "debuggerArgs": [
+                "--nx",
+                "--nh"
+            ],
+            "openOCDPreConfigLaunchCommands": [
+                "source [find interface/stlink-dap.cfg]",
+                "transport select dapdirect_swd"
+            ],
+            "windows": {
+                "gdbPath": "${config:cortex-debug.armToolchainPath}/arm-none-eabi-gdb.exe",
+                "serverpath": "${userHome}/.platformio/packages/tool-openocd/bin/openocd.exe"
+            }
+        }
+    ]
+}

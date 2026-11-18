@@ -1,0 +1,42 @@
+{
+    "version": "2.0.0",
+    "tasks": [
+        {
+            "label": "Prepare GDB for Live Watch",
+            "type": "process",
+            "command": "${config:cortex-debug.armToolchainPath}/arm-none-eabi-gdb",
+            "args": [
+                "--nx",
+                "--nh",
+                "--quiet",
+                "--batch",
+                "-ex",
+                "quit"
+            ],
+            "options": {
+                "cwd": "${workspaceFolder}"
+            },
+            "problemMatcher": [],
+            "presentation": {
+                "reveal": "silent",
+                "panel": "dedicated",
+                "close": true
+            },
+            "windows": {
+                "command": "${config:cortex-debug.armToolchainPath}/arm-none-eabi-gdb.exe"
+            }
+        },
+        {
+            "label": "Prepare Encoder Live Watch",
+            "dependsOrder": "sequence",
+            "dependsOn": [
+                {
+                    "type": "PlatformIO",
+                    "task": "Pre-Debug"
+                },
+                "Prepare GDB for Live Watch"
+            ],
+            "problemMatcher": []
+        }
+    ]
+}
