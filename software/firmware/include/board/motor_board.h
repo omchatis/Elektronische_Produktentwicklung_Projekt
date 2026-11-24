@@ -8,8 +8,9 @@
 
 typedef struct motor_board motor_board_t;
 extern motor_board_t board_motor1;
+extern motor_board_t board_motor2;
 
-/* Initialize the board wiring for the enabled motor after starting SysTick. */
+/* Initialize both motors' board wiring after starting SysTick. */
 void motor_board_initialize(void);
 stm32_i2c_bus_t *motor_board_i2c(const motor_board_t *motor);
 void motor_board_set_speed_pin(const motor_board_t *motor, bool high);

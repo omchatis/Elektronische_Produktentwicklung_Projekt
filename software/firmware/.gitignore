@@ -1,4 +1,6 @@
 /.pio/
+/.codex/
+/graphify-out/
 AGENTS.md
 /.vscode/*
 !/.vscode/launch.json

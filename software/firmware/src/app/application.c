@@ -9,9 +9,12 @@
 #include "board/laser_board.h"
 #include "board/timebase.h"
 
-/* This is the only motor instance started by the current firmware. */
+/* Each device owns its controller and diagnostic state. A failed device
+ * can stop or retry without changing the other device's state. */
 static motor_control_t motor1;
+static motor_control_t motor2;
 static encoder_control_t encoder1;
+static encoder_control_t encoder2;
 static laser_control_t laser1;
 
 volatile laser_debug_t laser1_debug = {
@@ -22,7 +25,16 @@ volatile encoder_debug_t encoder1_debug = {
     .state = ENCODER_INITIALIZING,
 };
 
+volatile encoder_debug_t encoder2_debug = {
+    .state = ENCODER_INITIALIZING,
+};
+
 volatile motor_debug_t motor1_debug = {
+    .state = MOTOR_INITIALIZING,
+    .current_raw_min = UINT16_MAX,
+};
+
+volatile motor_debug_t motor2_debug = {
     .state = MOTOR_INITIALIZING,
     .current_raw_min = UINT16_MAX,
 };
@@ -37,6 +49,7 @@ void application_initialize(void)
     {
         /* Without SysTick the I2C deadlines cannot be enforced. */
         motor1_debug.state = MOTOR_TIMING_ERROR;
+        motor2_debug.state = MOTOR_TIMING_ERROR;
         return;
     }
 
@@ -44,7 +57,9 @@ void application_initialize(void)
     encoder_board_initialize();
     laser_control_begin(&laser1, &board_laser1, &laser1_debug);
     motor_control_begin(&motor1, &board_motor1, &motor1_profile, &motor1_debug);
+    motor_control_begin(&motor2, &board_motor2, &motor2_profile, &motor2_debug);
     encoder_control_begin(&encoder1, &board_encoder1, &encoder1_debug);
+    encoder_control_begin(&encoder2, &board_encoder2, &encoder2_debug);
 }
 
 void application_service(void)
@@ -53,4 +68,6 @@ void application_service(void)
     laser_control_service(&laser1);
     motor_control_service(&motor1);
     encoder_control_service(&encoder1);
+    motor_control_service(&motor2);
+    encoder_control_service(&encoder2);
 }

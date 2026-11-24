@@ -1,7 +1,7 @@
 # Laser deflection system firmware
 
 PlatformIO builds this C firmware for the STM32G431 using CMSIS. The
-`laser_g431` environment currently starts Motor 1, reads Encoder 1, and
+`laser_g431` environment starts Motors 1 and 2, reads Encoders 1 and 2, and
 initializes the laser switch off.
 
 ```sh
@@ -15,15 +15,15 @@ pio run -e laser_g431
 | `src/main.c` | Initialize the application, service it, and idle between passes. |
 | `src/app/application.c` | Connect the active motor, encoder, and laser instances to their board and debugger records. |
 | `src/app/motor_control.c` | Sequence wake, configuration, startup, monitoring, and stop for one motor. |
-| `src/app/motor_profile.c` | Set Motor 1's command, speed ceiling, pole pairs, and DRV10975 register values. |
+| `src/app/motor_profile.c` | Set each motor's command, speed ceiling, pole pairs, and DRV10975 register values. |
 | `src/drivers/drv10975.c` | Send chip commands, verify configuration, and decode telemetry. |
 | `src/drivers/stm32_i2c.c` | Transfer bytes to a 7-bit address with a timeout for the selected bus. |
-| `src/board/motor_board.c` | Configure I²C2, SPEED, DIR, and FG pins. Count FG edges in the EXTI interrupt. |
+| `src/board/motor_board.c` | Configure I²C2/I²C3, SPEED, DIR, and FG pins. Count each motor's FG edges in the shared EXTI interrupt. |
 | `src/board/timebase.c` | Provide the millisecond clock used for deadlines. |
 | `src/app/encoder_control.c` | Poll one encoder, validate magnet diagnostics, and publish angle data. |
 | `src/drivers/as5048a.c` | Read pipelined AS5048A frames, check parity, and clear communication errors. |
 | `src/drivers/stm32_spi.c` | Exchange bounded 16-bit SPI frames with chip-select setup and hold timing. |
-| `src/board/encoder_board.c` | Configure Encoder 1 on SPI1 with PA4 chip select. |
+| `src/board/encoder_board.c` | Configure Encoder 1 on SPI1 with PA4 chip select and Encoder 2 on SPI2 with PB12 chip select. |
 | `src/app/laser_control.c` | Apply one laser's on/off request and publish its output state. |
 | `src/board/laser_board.c` | Configure the PB4 laser switch and update its output latch. |
 
@@ -60,8 +60,8 @@ registers. The firmware checks that this board's regulator stays at 3.3 V.
 
 ## Debugger watches
 
-Expand `motor1_debug` in the debugger. The previous standalone watches now
-have these paths.
+Expand `motor1_debug` or `motor2_debug` in the debugger. Both records have
+the fields below; replace `motor1_debug` with `motor2_debug` for Motor 2.
 
 | Watch | Meaning |
 | --- | --- |
@@ -111,20 +111,46 @@ Each `kt_raw` is the combined register value. Divide by 2884 for V/Hz.
 With `Kt = 0x07` and a loaded `KtLckThr = 3`, raw values below 7 or
 above 28 fall outside the configured Lock2 window.
 
-## Encoder 1
+## Motors 1 and 2
 
-Encoder 1 uses the AS5048A SPI interface on the schematic's ENC1 connector.
-PA4 is CSn, PA5 is SCK, PA6 is MISO, and PA7 is MOSI. SPI1 runs in mode 1
-at 1 MHz with the current 16 MHz APB2 clock. A separate CSn pulse surrounds
+The board wiring follows schematic sheet 3:
+
+| Signal | Motor 1 | Motor 2 |
+| --- | --- | --- |
+| I²C peripheral | I²C2 | I²C3 |
+| SCL / SDA | PA9 / PA8, AF4 | PC8 / PC9, AF8 |
+| SPEED / DIR | PA0 / PC6 | PA1 / PC7 |
+| FG falling-edge input | PC11 / EXTI11 | PC12 / EXTI12 |
+
+Both drivers use address `0x52` on separate buses, with HSI16 kernel clocks
+and a 5 ms timeout per transfer. The shared EXTI15_10 handler checks both
+pending lines independently, so simultaneous edges increment both counters.
+Stopping one motor masks only its own FG line.
+
+`motor1_profile` and `motor2_profile` are separate editable profiles. Motor 2
+initially uses Motor 1's settings: command 80, six pole pairs, and a 10000 RPM
+stop threshold. This assumes matching motors; verify the Motor 2 parameters
+on hardware before tuning its profile. Both motors begin startup after reset.
+Each has its own speed request, stop request, faults, telemetry, and trace.
+A fault stops the affected motor while the other services continue.
+
+## Encoders 1 and 2
+
+Both encoders use the AS5048A SPI interface on the schematic's ENC1 and ENC2
+connectors. Encoder 1 uses SPI1: PA4 is CSn, PA5 is SCK, PA6 is MISO, and PA7
+is MOSI. Encoder 2 uses SPI2: PB12 is CSn, PB13 is SCK, PB14 is MISO, and PB15
+is MOSI. Both run in mode 1 at 1 MHz with the current 16 MHz APB2/APB1 clocks.
+A separate CSn pulse surrounds
 each 16-bit frame. The driver checks even parity and the sensor's EF flag.
 It reads the Clear Error Flag register after a sensor communication error.
 
-The encoder service runs alongside the motor service. It reads angle,
+Each encoder service runs alongside both motor services. It reads angle,
 magnitude, and diagnostics every 5 ms after an initial 50 ms wait. Polling
 can be delayed by another foreground service. Each SPI frame has a 1 ms
 timeout. The DWT cycle counter provides one-microsecond chip-select timing.
 
-Inspect `encoder1_debug` while turning the shaft to verify the first encoder.
+Inspect `encoder1_debug` and `encoder2_debug` while turning each shaft.
+The records have identical fields and independent counters and diagnostics.
 
 | Watch | Meaning |
 | --- | --- |
@@ -141,7 +167,7 @@ Inspect `encoder1_debug` while turning the shaft to verify the first encoder.
 
 On a failed poll, `angle_valid` becomes false and the service retries after
 20 ms. Angle fields retain the last valid reading. Missing OCF or magnetic
-warnings also invalidate the reading. This first encoder stage publishes
+warnings also invalidate the reading. Each encoder publishes
 absolute angle. It does not calculate speed or modify sensor zero/OTP.
 
 ## Laser on/off control
@@ -209,16 +235,33 @@ and `extensions.json`. Machine-specific `settings.json` and generated
 custom Cortex-Debug configuration; PlatformIO may add its generated
 debug configurations when rebuilding its IDE configuration.
 
-## Adding hardware later
+## Service timing and hardware checks
 
-For Motor 2, describe its I²C bus and control pins in the board module,
-including its own FG interrupt line and counter. Give it a profile,
-`motor_control_t` instance, and debug record in the application. Call
-`motor_control_service()` once per foreground pass for each enabled motor.
-Each driver can use address `0x52` on its separate bus. Budget the combined
-I²C service time before enabling both motors.
+Every foreground pass services the laser, Motor 1, Encoder 1, Motor 2,
+and Encoder 2 in that order. Transfers are synchronous and bounded, so the
+5 ms encoder and 20 ms motor poll intervals are minimum waits, not guaranteed
+sample periods. Motor configuration sends several transfers in one pass.
+Measure the combined service time on the board, including a disconnected
+device, before relying on a particular sampling rate.
+
+On hardware, check both encoders' sample counters and angles, both motors'
+startup and FG counters, simultaneous FG edges, and stopping each motor
+independently. Disconnect each device in turn and confirm its error handling
+while the other devices continue. A successful build does not verify these
+electrical and timing behaviors.
+
+## Adding hardware later
 
 Another I²C device can use the same transport with its own address on a
 compatible bus. Its device driver should define its own transaction
 sequence and registers. The board provides the bus, and the application
 decides when to service the device.
+
+## Firmware knowledge graph
+
+`graphify-out/graph.html` is the interactive firmware graph;
+`graphify-out/GRAPH_REPORT.md` describes its communities and central functions,
+and `graphify-out/graph.json` contains the graph data. The graph indexes C
+code using local AST extraction; it does not index the reference PDFs.
+Run `graphify update .` after changing code, then `graphify export html`
+to refresh the interactive view.

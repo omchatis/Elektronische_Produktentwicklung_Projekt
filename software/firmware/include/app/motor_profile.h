@@ -14,5 +14,6 @@ typedef struct
 } motor_profile_t;
 
 extern const motor_profile_t motor1_profile;
+extern const motor_profile_t motor2_profile;
 
 #endif
