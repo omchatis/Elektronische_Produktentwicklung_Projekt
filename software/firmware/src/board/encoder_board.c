@@ -6,9 +6,10 @@ enum
     /* Two tick transitions allow at least 1 ms even near a tick boundary. */
     ENCODER_SPI_TIMEOUT_MS = 2,
     MICROSECONDS_PER_SECOND = 1000000,
-    /* Mode 1 and divide by 16 give a 1 MHz SCK on either 16 MHz APB. */
+    /* Mode 1 uses an idle-low clock and samples on falling edges.
+     * BR=100 divides either 16 MHz APB clock by 32 for a 500 kHz SCK. */
     ENCODER_SPI_CONTROL = SPI_CR1_MSTR | SPI_CR1_SSM | SPI_CR1_SSI |
-                          SPI_CR1_CPHA | SPI_CR1_BR_1 | SPI_CR1_BR_0
+                          SPI_CR1_CPHA | SPI_CR1_BR_2
 };
 
 typedef struct

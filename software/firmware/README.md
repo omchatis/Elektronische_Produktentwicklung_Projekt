@@ -159,7 +159,7 @@ services continue.
 Both encoders use the AS5048A SPI interface on the schematic's ENC1 and ENC2
 connectors. Encoder 1 uses SPI1: PA4 is CSn, PA5 is SCK, PA6 is MISO, and PA7
 is MOSI. Encoder 2 uses SPI2: PB12 is CSn, PB13 is SCK, PB14 is MISO, and PB15
-is MOSI. Both run in mode 1 at 1 MHz with the current 16 MHz APB2/APB1 clocks.
+is MOSI. Both run in mode 1 at 500 kHz with the current 16 MHz APB2/APB1 clocks.
 A separate CSn pulse surrounds each 16-bit frame. The driver uses four
 frames to read diagnostics, magnitude, and angle and checks parity and EF.
 It reads the Clear Error Flag register after a sensor communication error.
