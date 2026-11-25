@@ -49,6 +49,8 @@ enum
     CONTROL_SLEEP_DISABLE = 1U << 7,
     CONTROL_REGISTER_WRITE_ENABLE = 1U << 6,
     REGULATOR_3V3 = 1U << 2,
+    UNSUPPORTED_INDUCTIVE_AVS = 1U << 3,
+    RESERVED_FG_MODE = 0b11U << 6,
     CURRENT_READBACK_MASK = 0x07FF,
     CURRENT_READBACK_OFFSET = 1023,
     CURRENT_SCALE_MA = 3000,
@@ -59,12 +61,6 @@ enum
 
 _Static_assert(DRV10975_CONFIG_COUNT == REG_SysOpt9 - REG_MotorParam1 + 1,
                "Configuration snapshot must cover MotorParam1 through SysOpt9.");
-
-typedef struct
-{
-    uint8_t mask;
-    uint8_t value;
-} register_update_t;
 
 typedef struct
 {
@@ -155,53 +151,24 @@ static bool read_register(drv10975_t *driver, uint8_t reg, uint8_t *value)
     return read_ok;
 }
 
-static bool update_register(drv10975_t *driver, uint8_t reg, const register_update_t *setting)
+static bool configuration_value_supported(uint8_t reg, uint8_t value)
 {
-    uint8_t current;
-    bool read_ok = read_register(driver, reg, &current);
-    if (!read_ok)
+    /* Table 9 requires AVSIndEn to be zero and reserves FGOLsel = 11. */
+    if (reg == REG_SysOpt5 && (value & UNSUPPORTED_INDUCTIVE_AVS) != 0U)
     {
         return false;
     }
-
-    /* A one in the mask selects a bit to replace. */
-    uint8_t preserved_bits = current & (uint8_t)~setting->mask;
-    uint8_t configured_bits = setting->value & setting->mask;
-    uint8_t expected = preserved_bits | configured_bits;
-    bool written = write_register(driver, reg, expected);
-    if (!written)
+    if (reg == REG_SysOpt9 && (value & RESERVED_FG_MODE) == RESERVED_FG_MODE)
     {
         return false;
-    }
-
-    uint8_t actual;
-    bool readback_ok = read_register(driver, reg, &actual);
-    if (!readback_ok)
-    {
-        return false;
-    }
-    return actual == expected;
-}
-
-static bool read_configuration(drv10975_t *driver, volatile uint8_t *destination)
-{
-    for (uint8_t i = 0; i < DRV10975_CONFIG_COUNT; ++i)
-    {
-        uint8_t reg = (uint8_t)(REG_MotorParam1 + i);
-        uint8_t value;
-        bool read_ok = read_register(driver, reg, &value);
-        if (!read_ok)
-        {
-            return false;
-        }
-        destination[i] = value;
     }
     return true;
 }
 
-static bool encode_updates(drv10975_t *driver, const drv10975_registers_t *registers,
-                           register_update_t *updates)
+bool drv10975_config_begin(drv10975_t *driver, const drv10975_registers_t *registers,
+                           drv10975_configuration_t *configuration)
 {
+    *configuration = (drv10975_configuration_t){0};
     /* Each profile field is a byte. Its offset connects it to the bit layout. */
     const unsigned char *profile_bytes = (const unsigned char *)registers;
     const size_t field_count = sizeof(field_layout) / sizeof(field_layout[0]);
@@ -222,51 +189,77 @@ static bool encode_updates(drv10975_t *driver, const drv10975_registers_t *regis
         size_t index = field->address - REG_MotorParam1;
         uint8_t field_mask = (uint8_t)(field->max_code << field->lsb);
         uint8_t field_value = (uint8_t)(code << field->lsb);
-        updates[index].mask |= field_mask;
-        updates[index].value |= field_value;
+        bool supported = configuration_value_supported(field->address, field_value);
+        if (!supported)
+        {
+            driver->last_register = field->address;
+            return false;
+        }
+        configuration->updates[index].mask |= field_mask;
+        configuration->updates[index].value |= field_value;
     }
     return true;
 }
 
-bool drv10975_configure(drv10975_t *driver, const drv10975_registers_t *registers,
-                        volatile drv10975_config_snapshot_t *snapshot)
+drv10975_config_result_t drv10975_config_step(drv10975_t *driver,
+                                            drv10975_configuration_t *configuration,
+                                            volatile drv10975_config_snapshot_t *snapshot)
 {
-    if (registers == NULL || snapshot == NULL)
+    uint8_t index = configuration->next_index;
+    if (index >= DRV10975_CONFIG_COUNT)
     {
-        return false;
+        return DRV10975_CONFIG_COMPLETE;
     }
 
-    /* Validate all field codes before writing any configuration register. */
-    register_update_t updates[DRV10975_CONFIG_COUNT] = {0};
-    bool valid = encode_updates(driver, registers, updates);
-    if (!valid)
+    uint8_t reg = (uint8_t)(REG_MotorParam1 + index);
+    uint8_t before;
+    bool read_ok = read_register(driver, reg, &before);
+    if (!read_ok)
     {
-        return false;
+        return DRV10975_CONFIG_I2C_ERROR;
     }
+    snapshot->before[index] = before;
 
-    bool before_ok = read_configuration(driver, snapshot->before);
-    if (!before_ok)
+    /* Preserve KEEP and reserved bits. The original read also verifies
+     * registers that already match, so there is no reason to rewrite them. */
+    drv10975_register_update_t update = configuration->updates[index];
+    uint8_t preserved = before & (uint8_t)~update.mask;
+    uint8_t expected = preserved | update.value;
+    snapshot->expected = expected;
+    /* KEEP can retain an unsupported code from EEPROM. Reject it before drive. */
+    bool supported = configuration_value_supported(reg, expected);
+    if (!supported)
     {
-        return false;
+        return DRV10975_CONFIG_UNSUPPORTED_VALUE;
     }
-
-    for (uint8_t i = 0; i < DRV10975_CONFIG_COUNT; ++i)
+    uint8_t after = before;
+    if (before != expected)
     {
-        if (updates[i].mask == 0U)
+        bool written = write_register(driver, reg, expected);
+        if (!written)
         {
-            continue;
+            return DRV10975_CONFIG_I2C_ERROR;
         }
-
-        uint8_t reg = (uint8_t)(REG_MotorParam1 + i);
-        bool updated = update_register(driver, reg, &updates[i]);
-        if (!updated)
+        bool verified = read_register(driver, reg, &after);
+        if (!verified)
         {
-            return false;
+            return DRV10975_CONFIG_I2C_ERROR;
         }
     }
 
-    bool after_ok = read_configuration(driver, snapshot->after);
-    return after_ok;
+    snapshot->after[index] = after;
+    if (after != expected)
+    {
+        return DRV10975_CONFIG_READBACK_MISMATCH;
+    }
+    ++index;
+    configuration->next_index = index;
+    snapshot->verified_count = index;
+    if (index == DRV10975_CONFIG_COUNT)
+    {
+        return DRV10975_CONFIG_COMPLETE;
+    }
+    return DRV10975_CONFIG_IN_PROGRESS;
 }
 
 bool drv10975_set_speed(drv10975_t *driver, uint16_t command)
@@ -289,17 +282,24 @@ bool drv10975_set_speed(drv10975_t *driver, uint16_t command)
     return low_written;
 }
 
-bool drv10975_take_control(drv10975_t *driver)
+bool drv10975_keep_awake(drv10975_t *driver)
 {
     uint8_t control = CONTROL_SLEEP_DISABLE | CONTROL_REGISTER_WRITE_ENABLE;
-    bool control_written = write_register(driver, REG_EECtrl, control);
-    if (!control_written)
+    return write_register(driver, REG_EECtrl, control);
+}
+
+bool drv10975_read_control_enabled(drv10975_t *driver, bool *enabled)
+{
+    /* Sleep disable is cleared by driver power loss. Check the bit before
+     * trusting the volatile profile or allowing a nonzero command. */
+    uint8_t control;
+    bool read_ok = read_register(driver, REG_EECtrl, &control);
+    if (!read_ok)
     {
         return false;
     }
-
-    bool stopped = drv10975_set_speed(driver, 0);
-    return stopped;
+    *enabled = (control & CONTROL_SLEEP_DISABLE) != 0U;
+    return true;
 }
 
 bool drv10975_read_regulator_3v3(drv10975_t *driver, bool *is_3v3)
@@ -361,17 +361,16 @@ static uint32_t current_to_milliamps(uint16_t raw)
     return (uint32_t)counts * CURRENT_SCALE_MA / CURRENT_SCALE_COUNTS;
 }
 
+bool drv10975_read_speed(drv10975_t *driver, uint16_t *speed_deci_electrical_hz)
+{
+    return read_word(driver, REG_MotorSpeed1, REG_MotorSpeed2, speed_deci_electrical_hz);
+}
+
 bool drv10975_read_telemetry(drv10975_t *driver, drv10975_telemetry_t *telemetry)
 {
-    bool read_ok = read_word(driver, REG_MotorSpeed1, REG_MotorSpeed2,
-                             &telemetry->speed_deci_electrical_hz);
-    if (!read_ok)
-    {
-        return false;
-    }
-
+    drv10975_telemetry_t sample;
     uint16_t current_word;
-    read_ok = read_word(driver, REG_MotorCurrent1, REG_MotorCurrent2, &current_word);
+    bool read_ok = read_word(driver, REG_MotorCurrent1, REG_MotorCurrent2, &current_word);
     if (!read_ok)
     {
         return false;
@@ -383,25 +382,26 @@ bool drv10975_read_telemetry(drv10975_t *driver, drv10975_telemetry_t *telemetry
     {
         return false;
     }
-    read_ok = read_register(driver, REG_SpeedCmd, &telemetry->input_command);
+    read_ok = read_register(driver, REG_SpeedCmd, &sample.input_command);
     if (!read_ok)
     {
         return false;
     }
-    read_ok = read_register(driver, REG_spdCmdBuffer, &telemetry->buffered_command);
-    if (!read_ok)
-    {
-        return false;
-    }
-
-    read_ok = read_word(driver, REG_MotorKt1, REG_MotorKt2, &telemetry->kt_raw);
+    read_ok = read_register(driver, REG_spdCmdBuffer, &sample.buffered_command);
     if (!read_ok)
     {
         return false;
     }
 
-    telemetry->phase_current_raw = current_word & CURRENT_READBACK_MASK;
-    telemetry->phase_current_ma = current_to_milliamps(telemetry->phase_current_raw);
-    telemetry->supply_mv = (uint32_t)supply * SUPPLY_SCALE_MV / SUPPLY_SCALE_COUNTS;
+    read_ok = read_word(driver, REG_MotorKt1, REG_MotorKt2, &sample.kt_raw);
+    if (!read_ok)
+    {
+        return false;
+    }
+
+    sample.phase_current_raw = current_word & CURRENT_READBACK_MASK;
+    sample.phase_current_ma = current_to_milliamps(sample.phase_current_raw);
+    sample.supply_mv = (uint32_t)supply * SUPPLY_SCALE_MV / SUPPLY_SCALE_COUNTS;
+    *telemetry = sample;
     return true;
 }

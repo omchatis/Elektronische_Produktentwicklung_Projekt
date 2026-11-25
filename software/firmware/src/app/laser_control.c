@@ -22,8 +22,9 @@ void laser_control_service(laser_control_t *laser)
     volatile laser_debug_t *debug = laser->debug;
     bool enabled = debug->enable_requested;
     laser_board_set_enabled(laser->board, enabled);
-    debug->output_enabled = laser_board_is_enabled(laser->board);
-    if (debug->output_enabled)
+    bool output_enabled = laser_board_is_enabled(laser->board);
+    debug->output_enabled = output_enabled;
+    if (output_enabled)
     {
         debug->state = LASER_ON;
     }

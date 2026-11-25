@@ -9,7 +9,7 @@
             "cwd": "${workspaceFolder}",
             "executable": "${workspaceFolder}/.pio/build/laser_g431/firmware.elf",
             "armToolchainPath": "${config:cortex-debug.armToolchainPath}",
-            "gdbPath": "${config:cortex-debug.armToolchainPath}/arm-none-eabi-gdb",
+            "gdbPath": "${config:cortex-debug.gdbPath}",
             "serverpath": "${userHome}/.platformio/packages/tool-openocd/bin/openocd",
             "searchDir": [
                 "${userHome}/.platformio/packages/tool-openocd/openocd/scripts"
@@ -37,7 +37,7 @@
                 "transport select dapdirect_swd"
             ],
             "windows": {
-                "gdbPath": "${config:cortex-debug.armToolchainPath}/arm-none-eabi-gdb.exe",
+                "gdbPath": "${config:cortex-debug.gdbPath}",
                 "serverpath": "${userHome}/.platformio/packages/tool-openocd/bin/openocd.exe"
             }
         }

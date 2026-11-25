@@ -3,11 +3,14 @@
 
 int main(void)
 {
-    application_initialize();
+    bool ready = application_initialize();
 
     for (;;)
     {
-        application_service();
+        if (ready)
+        {
+            application_service();
+        }
         timebase_idle();
     }
 }

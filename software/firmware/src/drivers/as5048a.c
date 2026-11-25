@@ -35,56 +35,60 @@ static uint16_t read_command(uint16_t address)
     return command;
 }
 
-static bool read_response(as5048a_t *encoder, uint16_t address, uint16_t *response)
+static as5048a_error_t receive_response(stm32_spi_device_t *device, uint16_t next_command,
+                                        uint16_t *response)
 {
-    uint16_t discarded;
-    uint16_t command = read_command(address);
-    bool sent = stm32_spi_exchange(encoder->device, command, &discarded);
-    if (!sent)
-    {
-        encoder->error = AS5048A_ERROR_SPI;
-        return false;
-    }
-
-    /* Each response belongs to the previous command. A NOP clocks out the
-     * requested register, with CSn high between the two 16-bit frames. */
-    bool received = stm32_spi_exchange(encoder->device, REG_NOP, response);
+    bool received = stm32_spi_exchange(device, next_command, response);
     if (!received)
     {
-        encoder->error = AS5048A_ERROR_SPI;
-        return false;
+        return AS5048A_ERROR_SPI;
     }
     if (!even_parity(*response))
     {
-        encoder->error = AS5048A_ERROR_PARITY;
-        return false;
+        return AS5048A_ERROR_PARITY;
     }
-    return true;
+    return AS5048A_ERROR_NONE;
 }
 
-static bool read_register(as5048a_t *encoder, uint16_t address, uint16_t *value)
+static void clear_error_flag(as5048a_t *encoder)
+{
+    uint16_t discarded;
+    uint16_t clear_command = read_command(REG_ClearErrorFlag);
+    bool sent = stm32_spi_exchange(encoder->device, clear_command, &discarded);
+    if (!sent)
+    {
+        encoder->error_clear_error = AS5048A_ERROR_SPI;
+        return;
+    }
+
+    /* The Clear Error Flag response may still have EF set. Read the flags
+     * if the frame passed the transfer and parity checks. */
+    uint16_t flags;
+    encoder->error_clear_error = receive_response(encoder->device, REG_NOP, &flags);
+    if (encoder->error_clear_error == AS5048A_ERROR_NONE)
+    {
+        encoder->error_flags = flags & ERROR_FLAGS;
+        encoder->error_flags_valid = true;
+    }
+}
+
+static bool receive_register(as5048a_t *encoder, uint16_t address,
+                             uint16_t next_command, uint16_t *value)
 {
     encoder->last_register = address;
     uint16_t response = 0;
-    bool read_ok = read_response(encoder, address, &response);
+    encoder->error = receive_response(encoder->device, next_command, &response);
     encoder->last_response = response;
-    if (!read_ok)
+    if (encoder->error != AS5048A_ERROR_NONE)
     {
         return false;
     }
 
     if ((response & FRAME_EF) != 0U)
     {
-        /* The error-register response can still have EF set. Its flags are
-         * useful only if its SPI transfer and parity were both valid. */
-        uint16_t errors;
-        bool cleared = read_response(encoder, REG_ClearErrorFlag, &errors);
-        encoder->error_flags_valid = cleared;
-        if (cleared)
-        {
-            encoder->error_flags = errors & ERROR_FLAGS;
-            encoder->error = AS5048A_ERROR_COMMAND;
-        }
+        /* Preserve the initial EF failure even if clearing it fails too. */
+        encoder->error = AS5048A_ERROR_COMMAND;
+        clear_error_flag(encoder);
         return false;
     }
 
@@ -95,19 +99,43 @@ static bool read_register(as5048a_t *encoder, uint16_t address, uint16_t *value)
 bool as5048a_read_sample(as5048a_t *encoder, as5048a_sample_t *sample)
 {
     encoder->error = AS5048A_ERROR_NONE;
+    encoder->error_clear_error = AS5048A_ERROR_NONE;
     encoder->error_flags = 0;
     encoder->error_flags_valid = false;
 
-    bool read_ok = read_register(encoder, REG_DiagnosticsAGC, &sample->diagnostics);
+    /* Every frame returns the preceding command's response. Start with
+     * diagnostics, then request the next register while reading each reply. */
+    encoder->last_register = REG_DiagnosticsAGC;
+    encoder->last_response = 0;
+    uint16_t discarded;
+    uint16_t diagnostic_command = read_command(REG_DiagnosticsAGC);
+    bool sent = stm32_spi_exchange(encoder->device, diagnostic_command, &discarded);
+    if (!sent)
+    {
+        encoder->error = AS5048A_ERROR_SPI;
+        return false;
+    }
+
+    as5048a_sample_t next_sample;
+    uint16_t magnitude_command = read_command(REG_Magnitude);
+    bool read_ok = receive_register(encoder, REG_DiagnosticsAGC, magnitude_command,
+                                    &next_sample.diagnostics);
     if (!read_ok)
     {
         return false;
     }
-    read_ok = read_register(encoder, REG_Magnitude, &sample->magnitude);
+    uint16_t angle_command = read_command(REG_Angle);
+    read_ok = receive_register(encoder, REG_Magnitude, angle_command, &next_sample.magnitude);
     if (!read_ok)
     {
         return false;
     }
-    read_ok = read_register(encoder, REG_Angle, &sample->angle_raw);
-    return read_ok;
+    read_ok = receive_register(encoder, REG_Angle, REG_NOP, &next_sample.angle_raw);
+    if (!read_ok)
+    {
+        return false;
+    }
+
+    *sample = next_sample;
+    return true;
 }

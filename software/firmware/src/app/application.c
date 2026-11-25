@@ -39,27 +39,31 @@ volatile motor_debug_t motor2_debug = {
     .current_raw_min = UINT16_MAX,
 };
 
-void application_initialize(void)
+bool application_initialize(void)
 {
-    /* Establish the off level even if timebase initialization fails. */
+    /* Establish low output levels even if the timebase cannot start. */
     laser_board_initialize();
+    laser_control_begin(&laser1, &board_laser1, &laser1_debug);
+    motor_board_initialize_outputs();
 
     bool clock_ready = timebase_initialize();
     if (!clock_ready)
     {
-        /* Without SysTick the I2C deadlines cannot be enforced. */
+        /* Without SysTick neither bus can enforce its deadlines. */
         motor1_debug.state = MOTOR_TIMING_ERROR;
         motor2_debug.state = MOTOR_TIMING_ERROR;
-        return;
+        encoder1_debug.state = ENCODER_TIMING_ERROR;
+        encoder2_debug.state = ENCODER_TIMING_ERROR;
+        return false;
     }
 
     motor_board_initialize();
     encoder_board_initialize();
-    laser_control_begin(&laser1, &board_laser1, &laser1_debug);
     motor_control_begin(&motor1, &board_motor1, &motor1_profile, &motor1_debug);
     motor_control_begin(&motor2, &board_motor2, &motor2_profile, &motor2_debug);
     encoder_control_begin(&encoder1, &board_encoder1, &encoder1_debug);
     encoder_control_begin(&encoder2, &board_encoder2, &encoder2_debug);
+    return true;
 }
 
 void application_service(void)

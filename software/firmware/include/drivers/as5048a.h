@@ -18,6 +18,7 @@ typedef struct
 {
     stm32_spi_device_t *device;
     as5048a_error_t error;
+    as5048a_error_t error_clear_error; /* Result of a separate Clear Error Flag read. */
     uint16_t last_register;
     uint16_t last_response;
     uint8_t error_flags; /* Clear Error Flag register: parity, command, framing. */
@@ -31,9 +32,8 @@ typedef struct
     uint16_t diagnostics;
 } as5048a_sample_t;
 
-/* Read diagnostics, magnitude, and angle with separate pipelined SPI reads.
- * Validate even parity and EF. On EF, read Clear Error Flag for the next poll.
- * The caller publishes the sample only on success. No OTP writes occur. */
+/* Pipeline diagnostics, magnitude, and angle across four SPI frames. Return
+ * a complete sample only when parity and EF checks pass for all three values. */
 bool as5048a_read_sample(as5048a_t *encoder, as5048a_sample_t *sample);
 
 #endif

@@ -4,7 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "stm32g4xx.h"
+#include "drivers/stm32_gpio.h"
 
 typedef enum
 {
@@ -13,7 +13,8 @@ typedef enum
     I2C_ERROR_WAIT_TIMEOUT,
     I2C_ERROR_BUS_BUSY,
     I2C_ERROR_LINES_LOW,
-    I2C_ERROR_INVALID_TRANSFER
+    I2C_ERROR_INVALID_TRANSFER,
+    I2C_ERROR_UNEXPECTED_STOP
 } stm32_i2c_error_t;
 
 typedef struct
@@ -31,10 +32,9 @@ typedef struct
 typedef struct
 {
     I2C_TypeDef *registers;
-    GPIO_TypeDef *scl_port;
-    GPIO_TypeDef *sda_port;
-    uint32_t scl_mask;
-    uint32_t sda_mask;
+    stm32_gpio_pin_t scl;
+    stm32_gpio_pin_t sda;
+    uint32_t reset_mask; /* I2C reset bit in RCC->APB1RSTR1 (STM32G431). */
     uint32_t timing;
     uint32_t timeout_ms;
     stm32_i2c_diagnostic_t diagnostic;
@@ -44,8 +44,9 @@ typedef struct
  * Reset leaves I2C disabled until the first transfer sees both lines high. */
 void stm32_i2c_reset(stm32_i2c_bus_t *bus);
 
-/* Single-direction transactions with a STOP, using a 7-bit target address.
- * Calls are bounded by the bus timeout and must run outside interrupts. */
+/* Single-controller, 7-bit transactions with a STOP. Call from foreground
+ * with SysTick active. A failed transfer can spend up to 1 additional ms
+ * waiting for STOP before resetting the local peripheral. */
 bool stm32_i2c_write(stm32_i2c_bus_t *bus, uint8_t address,
                     const uint8_t *data, uint8_t count);
 bool stm32_i2c_read(stm32_i2c_bus_t *bus, uint8_t address,

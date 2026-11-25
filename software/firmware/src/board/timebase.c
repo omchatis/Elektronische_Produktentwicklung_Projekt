@@ -21,12 +21,28 @@ bool timebase_initialize(void)
     SystemCoreClockUpdate();
     uint32_t ticks_per_millisecond = SystemCoreClock / SYSTICK_RATE_HZ;
     uint32_t result = SysTick_Config(ticks_per_millisecond);
-    return result == 0U;
+    if (result != 0U)
+    {
+        return false;
+    }
+
+    /* SysTick_Config uses the lowest priority by default. Give the clock
+     * priority over FG so a burst of edges cannot stall bus deadlines. */
+    uint32_t tick_priority = (1U << __NVIC_PRIO_BITS) - 2U;
+    NVIC_SetPriority(SysTick_IRQn, tick_priority);
+    return true;
 }
 
 uint32_t timebase_millis(void)
 {
     return tick_ms;
+}
+
+bool timebase_elapsed(uint32_t started_ms, uint32_t duration_ms)
+{
+    /* Unsigned subtraction handles rollover of the millisecond counter. */
+    uint32_t elapsed_ms = timebase_millis() - started_ms;
+    return elapsed_ms >= duration_ms;
 }
 
 void timebase_idle(void)

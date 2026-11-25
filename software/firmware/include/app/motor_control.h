@@ -19,7 +19,8 @@ typedef enum
     MOTOR_DRIVER_FAULT,
     MOTOR_OVERSPEED,
     MOTOR_WAITING_FOR_DRIVER,
-    MOTOR_TIMING_ERROR
+    MOTOR_TIMING_ERROR,
+    MOTOR_DRIVER_CONTROL_LOST
 } motor_state_t;
 
 typedef struct
@@ -65,6 +66,7 @@ typedef struct
     bool speed_request_invalid; /* Above 511: keep the previous command. */
     motor_state_t state;
     bool stop_acknowledged;
+    uint32_t stop_attempts;
     uint8_t status;
     uint8_t fault;
     uint8_t initial_status;
@@ -93,10 +95,11 @@ typedef enum
 {
     MOTOR_STAGE_IDLE,
     MOTOR_STAGE_WAKE,
-    MOTOR_STAGE_WAKE_RETRY,
+    MOTOR_STAGE_CHECK_DRIVER,
     MOTOR_STAGE_CONFIGURE,
     MOTOR_STAGE_WAIT_TO_START,
-    MOTOR_STAGE_MONITOR
+    MOTOR_STAGE_MONITOR,
+    MOTOR_STAGE_STOP_RETRY
 } motor_stage_t;
 
 typedef struct
@@ -105,12 +108,16 @@ typedef struct
     const motor_profile_t *profile;
     volatile motor_debug_t *debug;
     drv10975_t driver;
+    drv10975_configuration_t configuration;
     motor_stage_t stage;
     uint32_t wait_started_ms;
     uint32_t wait_ms;
     uint32_t wake_started_ms;
     uint32_t drive_started_ms;
     uint16_t applied_speed_command; /* Private copy; debugger result edits do not change control. */
+    uint16_t trace_next_index;
+    uint16_t trace_count;
+    bool lock_at_start;
 } motor_control_t;
 
 /* Bind one motor to initialized board hardware, a profile, and debug state.
@@ -120,7 +127,7 @@ void motor_control_begin(motor_control_t *motor, motor_board_t *board,
 
 /* Advance one stage or poll once when its deadline is due. Apply changed
  * speed requests after a successful monitoring poll. Zero or stop_requested
- * ends this run; requests never restart an idle or faulted controller.
+ * ends this run. A failed stop is retried with zero commands only.
  * Hardware waits inside I2C are bounded. Call from the foreground loop. */
 void motor_control_service(motor_control_t *motor);
 

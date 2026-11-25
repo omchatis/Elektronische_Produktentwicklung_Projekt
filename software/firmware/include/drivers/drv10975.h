@@ -15,8 +15,10 @@ enum
     DRV10975_KEEP = UINT8_MAX, /* Keep the value currently in the driver. */
 
     DRV10975_STATUS_LOCK = 1U << 4,
+    DRV10975_STATUS_SLEEP = 1U << 6,
     DRV10975_STATUS_THERMAL_OR_OVERCURRENT = (1U << 7) | (1U << 5),
-    DRV10975_STATUS_ERROR = 0xF0 /* Overtemperature, sleep or standby, overcurrent, and lock. */
+    DRV10975_STATUS_ERROR = DRV10975_STATUS_THERMAL_OR_OVERCURRENT |
+                           DRV10975_STATUS_SLEEP | DRV10975_STATUS_LOCK
 };
 
 typedef struct
@@ -127,11 +129,33 @@ typedef struct
     /* Index i corresponds to register 0x20 + i. */
     uint8_t before[DRV10975_CONFIG_COUNT];
     uint8_t after[DRV10975_CONFIG_COUNT];
+    uint8_t verified_count;
+    uint8_t expected; /* Expected value of the register being verified. */
 } drv10975_config_snapshot_t;
 
 typedef struct
 {
-    uint16_t speed_deci_electrical_hz;
+    uint8_t mask;
+    uint8_t value;
+} drv10975_register_update_t;
+
+typedef struct
+{
+    drv10975_register_update_t updates[DRV10975_CONFIG_COUNT];
+    uint8_t next_index;
+} drv10975_configuration_t;
+
+typedef enum
+{
+    DRV10975_CONFIG_IN_PROGRESS,
+    DRV10975_CONFIG_COMPLETE,
+    DRV10975_CONFIG_I2C_ERROR,
+    DRV10975_CONFIG_READBACK_MISMATCH,
+    DRV10975_CONFIG_UNSUPPORTED_VALUE
+} drv10975_config_result_t;
+
+typedef struct
+{
     uint16_t phase_current_raw;
     uint16_t kt_raw; /* MotorKt1/2, scaled to V/Hz by dividing by 2884. */
     uint32_t phase_current_ma;
@@ -140,8 +164,9 @@ typedef struct
     uint8_t buffered_command;
 } drv10975_telemetry_t;
 
-/* Take I2C control of an awake device and send a zero speed command. */
-bool drv10975_take_control(drv10975_t *driver);
+/* Prevent an awake driver from sleeping and enable its volatile registers. */
+bool drv10975_keep_awake(drv10975_t *driver);
+bool drv10975_read_control_enabled(drv10975_t *driver, bool *enabled);
 
 /* Apply a 0 to 511 command with I2C override. Zero requests a stop. */
 bool drv10975_set_speed(drv10975_t *driver, uint16_t command);
@@ -151,12 +176,20 @@ bool drv10975_read_regulator_3v3(drv10975_t *driver, bool *is_3v3);
 bool drv10975_read_status(drv10975_t *driver, uint8_t *status);
 bool drv10975_read_fault(drv10975_t *driver, uint8_t *fault);
 
-/* Apply explicit fields and verify the resulting volatile registers. The caller
- * sets the drive command to zero first. The snapshots can be partial on failure. */
-bool drv10975_configure(drv10975_t *driver, const drv10975_registers_t *registers,
-                        volatile drv10975_config_snapshot_t *snapshot);
+/* Validate all field codes and prepare register updates without bus I/O. */
+bool drv10975_config_begin(drv10975_t *driver, const drv10975_registers_t *registers,
+                           drv10975_configuration_t *configuration);
 
-/* Read a complete telemetry sample, keeping the speed in electrical units. */
+/* Read, update if needed, and verify one volatile register per call. Keep
+ * the motor at zero command until the result is DRV10975_CONFIG_COMPLETE. */
+drv10975_config_result_t drv10975_config_step(drv10975_t *driver,
+                                            drv10975_configuration_t *configuration,
+                                            volatile drv10975_config_snapshot_t *snapshot);
+
+/* Speed uses tenths of an electrical Hz. Read it before slower diagnostics. */
+bool drv10975_read_speed(drv10975_t *driver, uint16_t *speed_deci_electrical_hz);
+
+/* Publish a complete diagnostic sample only when every read succeeds. */
 bool drv10975_read_telemetry(drv10975_t *driver, drv10975_telemetry_t *telemetry);
 
 #endif

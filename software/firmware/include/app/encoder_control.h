@@ -12,7 +12,8 @@ typedef enum
     ENCODER_READY,
     ENCODER_COMMUNICATION_ERROR,
     ENCODER_SENSOR_NOT_READY,
-    ENCODER_MAGNET_ERROR
+    ENCODER_MAGNET_ERROR,
+    ENCODER_TIMING_ERROR
 } encoder_state_t;
 
 typedef struct
@@ -21,6 +22,7 @@ typedef struct
     bool angle_valid; /* False after any failed poll. Check before using angle. */
     uint16_t angle_raw;
     uint32_t angle_mdeg; /* Mechanical angle, 0 to 359978 millidegrees. */
+    bool diagnostics_valid; /* Latest poll returned the diagnostics and magnitude. */
     uint16_t magnitude;
     uint16_t diagnostics;
     uint8_t agc;
@@ -29,6 +31,7 @@ typedef struct
     bool CompLow; /* High magnetic field. */
     bool CompHigh; /* Low magnetic field. */
     as5048a_error_t error;
+    as5048a_error_t error_clear_error;
     uint8_t error_flags;
     bool error_flags_valid;
     uint16_t last_register;

@@ -2,201 +2,160 @@
 
 enum
 {
-    MOTOR1_I2C_AF = 4,
-    MOTOR1_I2C_TIMEOUT_MS = 5,
     /* HSI16 kernel clock, about 90 kHz SCL with the board pull-ups. */
-    MOTOR1_I2C_TIMING = 0x30511216U,
-    MOTOR2_I2C_AF = 8,
-    MOTOR2_I2C_TIMEOUT_MS = 5,
-    /* I2C3 uses the same HSI16 clock and pull-up circuit as I2C2. */
-    MOTOR2_I2C_TIMING = 0x30511216U,
+    MOTOR_I2C_TIMING = 0x30511216U,
+    MOTOR_I2C_TIMEOUT_MS = 5,
     EXTI_CONFIG_PINS_8_TO_11 = 2,
-    EXTI_CONFIG_PINS_12_TO_15 = 3
+    EXTI_CONFIG_PINS_12_TO_15 = 3,
+    MOTOR_FG_LINES = EXTI_IMR1_IM11 | EXTI_IMR1_IM12
 };
 
 struct motor_board
 {
-    stm32_i2c_bus_t *i2c;
-    GPIO_TypeDef *speed_port;
-    uint32_t speed_pin_mask;
+    stm32_i2c_bus_t i2c;
+    stm32_gpio_pin_t speed;
+    stm32_gpio_pin_t direction;
+    stm32_gpio_pin_t fg;
+    uint32_t i2c_clock_enable;
+    uint32_t i2c_clock_select_mask;
+    uint32_t i2c_hsi16_select;
     uint32_t fg_line_mask;
+    uint8_t i2c_alternate_function;
     volatile uint32_t fg_edges;
 };
 
-static stm32_i2c_bus_t motor1_bus = {
-    .registers = I2C2,
-    .scl_port = GPIOA,
-    .sda_port = GPIOA,
-    .scl_mask = GPIO_IDR_ID9,
-    .sda_mask = GPIO_IDR_ID8,
-    .timing = MOTOR1_I2C_TIMING,
-    .timeout_ms = MOTOR1_I2C_TIMEOUT_MS,
-};
-
+/* Pin assignments and external pull-ups are from schematic sheet 3. */
 motor_board_t board_motor1 = {
-    .i2c = &motor1_bus,
-    .speed_port = GPIOA,
-    .speed_pin_mask = GPIO_BSRR_BS0,
+    .i2c = {
+        .registers = I2C2,
+        .scl = {GPIOA, 9},
+        .sda = {GPIOA, 8},
+        .reset_mask = RCC_APB1RSTR1_I2C2RST,
+        .timing = MOTOR_I2C_TIMING,
+        .timeout_ms = MOTOR_I2C_TIMEOUT_MS,
+    },
+    .speed = {GPIOA, 0},
+    .direction = {GPIOC, 6},
+    .fg = {GPIOC, 11},
+    .i2c_clock_enable = RCC_APB1ENR1_I2C2EN,
+    .i2c_clock_select_mask = RCC_CCIPR_I2C2SEL,
+    .i2c_hsi16_select = RCC_CCIPR_I2C2SEL_1,
     .fg_line_mask = EXTI_IMR1_IM11,
-};
-
-static stm32_i2c_bus_t motor2_bus = {
-    .registers = I2C3,
-    .scl_port = GPIOC,
-    .sda_port = GPIOC,
-    .scl_mask = GPIO_IDR_ID8,
-    .sda_mask = GPIO_IDR_ID9,
-    .timing = MOTOR2_I2C_TIMING,
-    .timeout_ms = MOTOR2_I2C_TIMEOUT_MS,
+    .i2c_alternate_function = 4,
 };
 
 motor_board_t board_motor2 = {
-    .i2c = &motor2_bus,
-    .speed_port = GPIOA,
-    .speed_pin_mask = GPIO_BSRR_BS1,
+    .i2c = {
+        .registers = I2C3,
+        .scl = {GPIOC, 8},
+        .sda = {GPIOC, 9},
+        .reset_mask = RCC_APB1RSTR1_I2C3RST,
+        .timing = MOTOR_I2C_TIMING,
+        .timeout_ms = MOTOR_I2C_TIMEOUT_MS,
+    },
+    .speed = {GPIOA, 1},
+    .direction = {GPIOC, 7},
+    .fg = {GPIOC, 12},
+    .i2c_clock_enable = RCC_APB1ENR1_I2C3EN,
+    .i2c_clock_select_mask = RCC_CCIPR_I2C3SEL,
+    .i2c_hsi16_select = RCC_CCIPR_I2C3SEL_1,
     .fg_line_mask = EXTI_IMR1_IM12,
+    .i2c_alternate_function = 8,
 };
 
-static void initialize_motor1_outputs(void)
+static void initialize_outputs(const motor_board_t *motor)
+{
+    /* Configure low latches before switching SPEED and DIR to outputs. */
+    stm32_gpio_write(motor->speed, false);
+    stm32_gpio_write(motor->direction, false);
+
+    const stm32_gpio_config_t output = {.mode = STM32_GPIO_OUTPUT};
+    stm32_gpio_configure(motor->speed, output);
+    stm32_gpio_configure(motor->direction, output);
+}
+
+void motor_board_initialize_outputs(void)
 {
     RCC->AHB2ENR |= RCC_AHB2ENR_GPIOAEN | RCC_AHB2ENR_GPIOCEN;
     (void)RCC->AHB2ENR;
-
-    /* Preload the latches before enabling PA0 (SPEED) and PC6 (DIR). */
-    GPIOA->BSRR = GPIO_BSRR_BR0;
-    GPIOC->BSRR = GPIO_BSRR_BR6;
-    GPIOA->MODER = (GPIOA->MODER & ~GPIO_MODER_MODE0) | GPIO_MODER_MODE0_0;
-    GPIOC->MODER = (GPIOC->MODER & ~GPIO_MODER_MODE6) | GPIO_MODER_MODE6_0;
+    initialize_outputs(&board_motor1);
+    initialize_outputs(&board_motor2);
 }
 
-static void initialize_motor1_i2c(void)
+static void initialize_i2c(motor_board_t *motor)
 {
-    /* PA8 SDA and PA9 SCL use AF4 and open drain. The board supplies pull-ups. */
-    GPIOA->OTYPER |= GPIO_OTYPER_OT8 | GPIO_OTYPER_OT9;
-    uint32_t alternate_functions = GPIOA->AFR[1];
-    alternate_functions &= ~(GPIO_AFRH_AFSEL8 | GPIO_AFRH_AFSEL9);
-    alternate_functions |= MOTOR1_I2C_AF << GPIO_AFRH_AFSEL8_Pos;
-    alternate_functions |= MOTOR1_I2C_AF << GPIO_AFRH_AFSEL9_Pos;
-    GPIOA->AFR[1] = alternate_functions;
-    GPIOA->MODER = (GPIOA->MODER & ~(GPIO_MODER_MODE8 | GPIO_MODER_MODE9)) |
-                   GPIO_MODER_MODE8_1 | GPIO_MODER_MODE9_1;
+    /* The external pull-ups supply the high level on these open-drain lines. */
+    const stm32_gpio_config_t pins = {
+        .mode = STM32_GPIO_ALTERNATE,
+        .alternate_function = motor->i2c_alternate_function,
+        .open_drain = true,
+    };
+    stm32_gpio_configure(motor->i2c.scl, pins);
+    stm32_gpio_configure(motor->i2c.sda, pins);
 
-    RCC->CCIPR = (RCC->CCIPR & ~RCC_CCIPR_I2C2SEL) | RCC_CCIPR_I2C2SEL_1;
-    RCC->APB1ENR1 |= RCC_APB1ENR1_I2C2EN;
+    /* Select HSI16 independently of the APB clock, then enable register access. */
+    uint32_t sources = RCC->CCIPR & ~motor->i2c_clock_select_mask;
+    sources |= motor->i2c_hsi16_select;
+    RCC->CCIPR = sources;
+    RCC->APB1ENR1 |= motor->i2c_clock_enable;
     (void)RCC->APB1ENR1;
-    stm32_i2c_reset(&motor1_bus);
+    stm32_i2c_reset(&motor->i2c);
 }
 
-static void initialize_motor1_fg(void)
+static void initialize_fg_interrupt(void)
 {
-    /* PC11 has an external pull-up. Route its falling edges to EXTI11. */
-    GPIOC->MODER &= ~GPIO_MODER_MODE11;
-    GPIOC->PUPDR &= ~GPIO_PUPDR_PUPD11;
+    /* PC11 and PC12 use external pull-ups. Leave both lines masked until
+     * their controllers are about to send a drive command. */
+    const stm32_gpio_config_t input = {.mode = STM32_GPIO_INPUT};
+    stm32_gpio_configure(board_motor1.fg, input);
+    stm32_gpio_configure(board_motor2.fg, input);
+
     RCC->APB2ENR |= RCC_APB2ENR_SYSCFGEN;
     (void)RCC->APB2ENR;
+    EXTI->IMR1 &= ~MOTOR_FG_LINES;
 
-    uint32_t port_selection = SYSCFG->EXTICR[EXTI_CONFIG_PINS_8_TO_11];
-    port_selection &= ~SYSCFG_EXTICR3_EXTI11;
-    port_selection |= SYSCFG_EXTICR3_EXTI11_PC;
-    SYSCFG->EXTICR[EXTI_CONFIG_PINS_8_TO_11] = port_selection;
+    uint32_t selection = SYSCFG->EXTICR[EXTI_CONFIG_PINS_8_TO_11];
+    selection &= ~SYSCFG_EXTICR3_EXTI11;
+    selection |= SYSCFG_EXTICR3_EXTI11_PC;
+    SYSCFG->EXTICR[EXTI_CONFIG_PINS_8_TO_11] = selection;
 
-    EXTI->IMR1 &= ~EXTI_IMR1_IM11;
-    EXTI->RTSR1 &= ~EXTI_RTSR1_RT11;
-    EXTI->FTSR1 |= EXTI_FTSR1_FT11;
-    EXTI->PR1 = EXTI_PR1_PIF11;
+    selection = SYSCFG->EXTICR[EXTI_CONFIG_PINS_12_TO_15];
+    selection &= ~SYSCFG_EXTICR4_EXTI12;
+    selection |= SYSCFG_EXTICR4_EXTI12_PC;
+    SYSCFG->EXTICR[EXTI_CONFIG_PINS_12_TO_15] = selection;
+
+    EXTI->RTSR1 &= ~MOTOR_FG_LINES;
+    EXTI->FTSR1 |= MOTOR_FG_LINES;
+    /* PR1 is write-one-to-clear. Pending bits on other lines stay intact. */
+    EXTI->PR1 = MOTOR_FG_LINES;
     NVIC_ClearPendingIRQ(EXTI15_10_IRQn);
-    NVIC_EnableIRQ(EXTI15_10_IRQn);
-}
 
-static void initialize_motor2_outputs(void)
-{
-    RCC->AHB2ENR |= RCC_AHB2ENR_GPIOAEN | RCC_AHB2ENR_GPIOCEN;
-    (void)RCC->AHB2ENR;
-
-    /* Set SPEED and DIR low before changing the pins to outputs. This
-     * prevents a startup pulse while the driver is not yet configured. */
-    GPIOA->BSRR = GPIO_BSRR_BR1;
-    GPIOC->BSRR = GPIO_BSRR_BR7;
-    GPIOA->OTYPER &= ~GPIO_OTYPER_OT1;
-    GPIOC->OTYPER &= ~GPIO_OTYPER_OT7;
-    GPIOA->MODER = (GPIOA->MODER & ~GPIO_MODER_MODE1) | GPIO_MODER_MODE1_0;
-    GPIOC->MODER = (GPIOC->MODER & ~GPIO_MODER_MODE7) | GPIO_MODER_MODE7_0;
-}
-
-static void initialize_motor2_i2c(void)
-{
-    /* PC8 SCL and PC9 SDA use AF8 for I2C3 on the STM32G431RB.
-     * Open-drain outputs rely on the motor board's external pull-ups. */
-    GPIOC->OTYPER |= GPIO_OTYPER_OT8 | GPIO_OTYPER_OT9;
-    GPIOC->PUPDR &= ~(GPIO_PUPDR_PUPD8 | GPIO_PUPDR_PUPD9);
-    uint32_t alternate_functions = GPIOC->AFR[1];
-    alternate_functions &= ~(GPIO_AFRH_AFSEL8 | GPIO_AFRH_AFSEL9);
-    alternate_functions |= MOTOR2_I2C_AF << GPIO_AFRH_AFSEL8_Pos;
-    alternate_functions |= MOTOR2_I2C_AF << GPIO_AFRH_AFSEL9_Pos;
-    GPIOC->AFR[1] = alternate_functions;
-    GPIOC->MODER = (GPIOC->MODER & ~(GPIO_MODER_MODE8 | GPIO_MODER_MODE9)) |
-                   GPIO_MODER_MODE8_1 | GPIO_MODER_MODE9_1;
-
-    /* Select HSI16 independently of the APB prescaler, then enable the
-     * peripheral clock before writing I2C3's timing registers. */
-    RCC->CCIPR = (RCC->CCIPR & ~RCC_CCIPR_I2C3SEL) | RCC_CCIPR_I2C3SEL_1;
-    RCC->APB1ENR1 |= RCC_APB1ENR1_I2C3EN;
-    (void)RCC->APB1ENR1;
-    stm32_i2c_reset(&motor2_bus);
-}
-
-static void initialize_motor2_fg(void)
-{
-    /* PC12 has an external pull-up and its own EXTI line. Both motors
-     * share the EXTI15_10 vector, but keep separate masks and counters. */
-    GPIOC->MODER &= ~GPIO_MODER_MODE12;
-    GPIOC->PUPDR &= ~GPIO_PUPDR_PUPD12;
-    RCC->APB2ENR |= RCC_APB2ENR_SYSCFGEN;
-    (void)RCC->APB2ENR;
-
-    uint32_t port_selection = SYSCFG->EXTICR[EXTI_CONFIG_PINS_12_TO_15];
-    port_selection &= ~SYSCFG_EXTICR4_EXTI12;
-    port_selection |= SYSCFG_EXTICR4_EXTI12_PC;
-    SYSCFG->EXTICR[EXTI_CONFIG_PINS_12_TO_15] = port_selection;
-
-    EXTI->IMR1 &= ~EXTI_IMR1_IM12;
-    EXTI->RTSR1 &= ~EXTI_RTSR1_RT12;
-    EXTI->FTSR1 |= EXTI_FTSR1_FT12;
-    /* PR1 is write-one-to-clear: clear only Motor 2's pending edge. */
-    EXTI->PR1 = EXTI_PR1_PIF12;
-    NVIC_ClearPendingIRQ(EXTI15_10_IRQn);
+    /* SysTick must be able to preempt FG capture to keep bus deadlines moving. */
+    uint32_t lowest_priority = (1U << __NVIC_PRIO_BITS) - 1U;
+    NVIC_SetPriority(EXTI15_10_IRQn, lowest_priority);
     NVIC_EnableIRQ(EXTI15_10_IRQn);
 }
 
 void motor_board_initialize(void)
 {
-    initialize_motor1_outputs();
-    initialize_motor2_outputs();
-    initialize_motor1_i2c();
-    initialize_motor2_i2c();
-    initialize_motor1_fg();
-    initialize_motor2_fg();
+    initialize_i2c(&board_motor1);
+    initialize_i2c(&board_motor2);
+    initialize_fg_interrupt();
 }
 
-stm32_i2c_bus_t *motor_board_i2c(const motor_board_t *motor)
+stm32_i2c_bus_t *motor_board_i2c(motor_board_t *motor)
 {
-    return motor->i2c;
+    return &motor->i2c;
 }
 
 void motor_board_set_speed_pin(const motor_board_t *motor, bool high)
 {
-    uint32_t write_mask = motor->speed_pin_mask;
-    if (!high)
-    {
-        /* The upper half of BSRR resets the corresponding output bit. */
-        write_mask <<= 16;
-    }
-    motor->speed_port->BSRR = write_mask;
+    stm32_gpio_write(motor->speed, high);
 }
 
 bool motor_board_speed_pin_high(const motor_board_t *motor)
 {
-    return (motor->speed_port->IDR & motor->speed_pin_mask) != 0U;
+    return stm32_gpio_read(motor->speed);
 }
 
 void motor_board_arm_fg(motor_board_t *motor)
@@ -218,15 +177,16 @@ uint32_t motor_board_fg_edges(const motor_board_t *motor)
 
 void EXTI15_10_IRQHandler(void)
 {
-    uint32_t pending = EXTI->PR1 & EXTI->IMR1;
+    uint32_t active_lines = EXTI->IMR1 & MOTOR_FG_LINES;
+    uint32_t pending = EXTI->PR1 & active_lines;
+    EXTI->PR1 = pending;
+
     if ((pending & EXTI_PR1_PIF11) != 0U)
     {
-        EXTI->PR1 = EXTI_PR1_PIF11;
         ++board_motor1.fg_edges;
     }
     if ((pending & EXTI_PR1_PIF12) != 0U)
     {
-        EXTI->PR1 = EXTI_PR1_PIF12;
         ++board_motor2.fg_edges;
     }
 }

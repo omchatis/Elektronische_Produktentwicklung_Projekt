@@ -12,7 +12,8 @@ enum
     DIAGNOSTIC_OCF = 1U << 8,
     DIAGNOSTIC_COF = 1U << 9,
     DIAGNOSTIC_COMP_LOW = 1U << 10,
-    DIAGNOSTIC_COMP_HIGH = 1U << 11
+    DIAGNOSTIC_COMP_HIGH = 1U << 11,
+    DIAGNOSTIC_AGC_MASK = 0xFF
 };
 
 void encoder_control_begin(encoder_control_t *encoder, stm32_spi_device_t *device,
@@ -25,27 +26,33 @@ void encoder_control_begin(encoder_control_t *encoder, stm32_spi_device_t *devic
     encoder->initialized = true;
     debug->state = ENCODER_INITIALIZING;
     debug->angle_valid = false;
+    debug->diagnostics_valid = false;
 }
 
-static void publish_sample(volatile encoder_debug_t *debug, const as5048a_sample_t *sample)
+static encoder_state_t publish_sample(volatile encoder_debug_t *debug,
+                                      const as5048a_sample_t *sample)
 {
+    bool offset_ready = (sample->diagnostics & DIAGNOSTIC_OCF) != 0U;
+    bool overflow = (sample->diagnostics & DIAGNOSTIC_COF) != 0U;
+    bool comp_low = (sample->diagnostics & DIAGNOSTIC_COMP_LOW) != 0U;
+    bool comp_high = (sample->diagnostics & DIAGNOSTIC_COMP_HIGH) != 0U;
+
     debug->diagnostics = sample->diagnostics;
     debug->magnitude = sample->magnitude;
-    debug->agc = sample->diagnostics & 0xFFU;
-    debug->OCF = (sample->diagnostics & DIAGNOSTIC_OCF) != 0U;
-    debug->COF = (sample->diagnostics & DIAGNOSTIC_COF) != 0U;
-    debug->CompLow = (sample->diagnostics & DIAGNOSTIC_COMP_LOW) != 0U;
-    debug->CompHigh = (sample->diagnostics & DIAGNOSTIC_COMP_HIGH) != 0U;
+    debug->agc = sample->diagnostics & DIAGNOSTIC_AGC_MASK;
+    debug->OCF = offset_ready;
+    debug->COF = overflow;
+    debug->CompLow = comp_low;
+    debug->CompHigh = comp_high;
+    debug->diagnostics_valid = true;
 
-    if (!debug->OCF)
+    if (!offset_ready)
     {
-        debug->state = ENCODER_SENSOR_NOT_READY;
-        return;
+        return ENCODER_SENSOR_NOT_READY;
     }
-    if (debug->COF || debug->CompLow || debug->CompHigh)
+    if (overflow || comp_low || comp_high)
     {
-        debug->state = ENCODER_MAGNET_ERROR;
-        return;
+        return ENCODER_MAGNET_ERROR;
     }
 
     debug->angle_raw = sample->angle_raw;
@@ -53,8 +60,7 @@ static void publish_sample(volatile encoder_debug_t *debug, const as5048a_sample
     debug->angle_mdeg = (uint64_t)sample->angle_raw * FULL_TURN_MDEG / ANGLE_COUNTS;
     debug->last_valid_ms = timebase_millis();
     ++debug->valid_samples;
-    debug->state = ENCODER_READY;
-    debug->angle_valid = true;
+    return ENCODER_READY;
 }
 
 void encoder_control_service(encoder_control_t *encoder)
@@ -63,34 +69,36 @@ void encoder_control_service(encoder_control_t *encoder)
     {
         return;
     }
-    uint32_t elapsed_ms = timebase_millis() - encoder->poll_started_ms;
-    if (elapsed_ms < encoder->wait_ms)
+    bool poll_due = timebase_elapsed(encoder->poll_started_ms, encoder->wait_ms);
+    if (!poll_due)
     {
         return;
     }
 
     volatile encoder_debug_t *debug = encoder->debug;
     debug->angle_valid = false;
+    debug->diagnostics_valid = false;
     as5048a_sample_t sample;
     bool read_ok = as5048a_read_sample(&encoder->sensor, &sample);
     debug->error = encoder->sensor.error;
+    debug->error_clear_error = encoder->sensor.error_clear_error;
     debug->error_flags = encoder->sensor.error_flags;
     debug->error_flags_valid = encoder->sensor.error_flags_valid;
     debug->last_register = encoder->sensor.last_register;
     debug->last_response = encoder->sensor.last_response;
     debug->spi = encoder->sensor.device->bus->diagnostic;
-    if (!read_ok)
+    encoder_state_t state = ENCODER_COMMUNICATION_ERROR;
+    if (read_ok)
     {
-        debug->state = ENCODER_COMMUNICATION_ERROR;
+        state = publish_sample(debug, &sample);
     }
-    else
-    {
-        publish_sample(debug, &sample);
-    }
+    debug->state = state;
+    bool angle_valid = state == ENCODER_READY;
+    debug->angle_valid = angle_valid;
 
     encoder->poll_started_ms = timebase_millis();
     encoder->wait_ms = ENCODER_POLL_MS;
-    if (!debug->angle_valid)
+    if (!angle_valid)
     {
         ++debug->failed_samples;
         encoder->wait_ms = ENCODER_RETRY_MS;

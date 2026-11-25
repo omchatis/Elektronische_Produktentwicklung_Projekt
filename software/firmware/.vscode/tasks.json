@@ -4,7 +4,7 @@
         {
             "label": "Prepare GDB for Live Watch",
             "type": "process",
-            "command": "${config:cortex-debug.armToolchainPath}/arm-none-eabi-gdb",
+            "command": "${config:cortex-debug.gdbPath}",
             "args": [
                 "--nx",
                 "--nh",
@@ -23,7 +23,7 @@
                 "close": true
             },
             "windows": {
-                "command": "${config:cortex-debug.armToolchainPath}/arm-none-eabi-gdb.exe"
+                "command": "${config:cortex-debug.gdbPath}"
             }
         },
         {

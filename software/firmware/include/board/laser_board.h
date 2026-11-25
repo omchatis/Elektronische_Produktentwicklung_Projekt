@@ -4,13 +4,12 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "stm32g4xx.h"
+#include "drivers/stm32_gpio.h"
 
 /* One active-high laser switch. The board owns the GPIO configuration. */
 typedef struct
 {
-    GPIO_TypeDef *port;
-    uint32_t pin_mask;
+    stm32_gpio_pin_t pin;
 } laser_board_t;
 
 extern const laser_board_t board_laser1;

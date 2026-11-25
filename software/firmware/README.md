@@ -18,6 +18,7 @@ pio run -e laser_g431
 | `src/app/motor_profile.c` | Set each motor's command, speed ceiling, pole pairs, and DRV10975 register values. |
 | `src/drivers/drv10975.c` | Send chip commands, verify configuration, and decode telemetry. |
 | `src/drivers/stm32_i2c.c` | Transfer bytes to a 7-bit address with a timeout for the selected bus. |
+| `src/drivers/stm32_gpio.c` | Configure individual pins and write output levels without changing neighboring pins. |
 | `src/board/motor_board.c` | Configure I²C2/I²C3, SPEED, DIR, and FG pins. Count each motor's FG edges in the shared EXTI interrupt. |
 | `src/board/timebase.c` | Provide the millisecond clock used for deadlines. |
 | `src/app/encoder_control.c` | Poll one encoder, validate magnet diagnostics, and publish angle data. |
@@ -27,13 +28,17 @@ pio run -e laser_g431
 | `src/app/laser_control.c` | Apply one laser's on/off request and publish its output state. |
 | `src/board/laser_board.c` | Configure the PB4 laser switch and update its output latch. |
 
+Startup drives the laser, SPEED, and DIR outputs low before starting SysTick.
+The timed services start only after SysTick initializes successfully.
+
 After reset, the motor service wakes the driver and sets its command to zero.
-It checks status, writes the profile, then sends the drive command. The
+It checks driver status, configures one register per pass, and checks status
+again after the startup wait. An active fault at that point prevents startup. The
 DRV10975 handles alignment, open-loop acceleration, and closed-loop handoff.
-The STM32 continues sampling status and telemetry until a stop request,
-reported overspeed, or failure. The wake retry delay, lock recovery wait,
-and poll interval use timestamps so other device services can run between
-steps. Each I²C transaction is synchronous and bounded.
+The STM32 checks for faults, overspeed, and loss of the driver's sleep-disable
+setting. It checks speed before reading the rest of the telemetry. The wake
+retry delay, lock recovery wait, and poll interval use timestamps so other
+devices can run between steps. Each I²C transaction is synchronous and bounded.
 
 When a debugger is attached, the idle function keeps the CPU awake for
 reliable background SRAM reads. This increases power use during debugging.
@@ -43,15 +48,15 @@ Standalone execution uses `WFI` to sleep between interrupts.
 
 Each motor profile uses the same DRV10975 register layout. The groups
 `MotorParam1` through `SysOpt9` and their field names match the datasheet's
-register map. Edit the field as an unshifted binary code. For example,
-within `SysOpt7`, `.ClsLpAccel = 0b101` selects 0.19 VCC/s and
+register map. Edit the field as an unshifted binary code. Within `SysOpt7`,
+`.ClsLpAccel = 0b101` selects 0.19 VCC/s and
 `.ClsLpAccel = 0b111` selects 0.045 VCC/s.
 
 Set a field to `DRV10975_KEEP` to preserve its current value on the driver.
 Set every field explicitly, since C initializes omitted fields to zero
 and zero is a valid code. The driver validates codes, combines edits that
-share an address, and preserves the other bits. It skips writing a register
-when all its fields are set to `DRV10975_KEEP`.
+share an address, and preserves the other bits. It writes only registers
+whose values need to change and verifies each change by reading it back.
 
 `KEEP` uses the value already in the driver. This is normally the value
 loaded from EEPROM at driver power-on. If only the STM32 resets, the driver
@@ -73,10 +78,11 @@ the fields below; replace `motor1_debug` with `motor2_debug` for Motor 2.
 | `motor1_debug.rpm` | Driver speed readback converted using the profile's pole-pair count. In open loop, check actual shaft motion separately. |
 | `motor1_debug.closed_loop_fg_edges` | Falling FG edges recorded by the board and copied at each poll or stop. With `FGOLsel = 0b01`, repeated edges indicate that the driver entered closed loop. |
 | `motor1_debug.phase_current_ma`, `.peak_phase_current_ma`, `.current_raw_at_peak` | The last complete sample, highest sampled conversion, and the raw code associated with the peak. |
-| `motor1_debug.config.before[3]`, `.config.after[3]` | Register `0x23` before and after configuration. Array index zero is register `0x20`. |
+| `motor1_debug.config.before[3]`, `.config.after[3]` | Register `0x23` before and after its update. Array index zero is register `0x20`. |
+| `motor1_debug.config.verified_count`, `.config.expected` | Number of verified registers and the target value for the current update. On failure, use these with `last_driver_register`. |
 | `motor1_debug.kt_trace` | Last 64 complete polls with elapsed time, raw `MotorKt1/2`, RPM, FG count, status, and buffered command. |
 | `motor1_debug.last_driver_register`, `.i2c_failure`, `.stop_i2c_failure` | The register at exit, the original failed transfer, and any failure when sending the stop command. |
-| `motor1_debug.stop_requested`, `.stop_acknowledged` | Set the request to `true` and resume execution. The acknowledgement shows whether both speed-zero writes completed. |
+| `motor1_debug.stop_requested`, `.stop_attempts`, `.stop_acknowledged` | Set the request to `true` and resume execution. The counter includes retries. The acknowledgement shows whether both speed-zero writes completed. |
 | `motor1_debug.pause_after_wake` | Optional measurement breakpoint. Set at `main()` with the motor phases disconnected. |
 
 Halting the STM32 leaves the DRV10975 on its last command. Let the firmware
@@ -94,14 +100,20 @@ successful monitoring poll (normally about every 20 ms plus transfer time),
 after checking faults and the RPM ceiling. The driver's configured ramp
 settings still apply. Requests are per motor instance and use the 0 to 511
 drive scale, not an RPM target. Inspect `applied_speed_command` to confirm
-both command bytes were sent. An I2C failure invokes the existing stop path.
+both command bytes were sent. An I²C failure invokes the stop path.
 
 Values above 511 are rejected and set `speed_request_invalid`; a running
 motor keeps its last command and continues monitoring. An invalid request
 before startup delays the drive command until corrected. Setting the
 request to `0`, or setting `stop_requested`, ends the run. After a stop,
-overspeed, or fault, later speed requests cannot restart the motor. Restart
-the firmware to begin another run. Reset restores the profile's command.
+overspeed, or fault, the firmware sends only zero. If the stop write fails,
+it retries with a 100 ms wait between attempts. The original result stays
+in `state`. Restart the firmware to begin another run and restore the
+profile's command.
+
+With I²C override active, the driver ignores the SPEED input. A successful
+stop acknowledgement confirms the writes. Physical stopping during a
+persistent communication failure requires a hardware path to remove drive.
 
 After a fault, run `p motor1_debug.kt_trace`. If the trace is full,
 `next_index` points to the oldest sample, and the order wraps at the end
@@ -123,16 +135,24 @@ The board wiring follows schematic sheet 3:
 | FG falling-edge input | PC11 / EXTI11 | PC12 / EXTI12 |
 
 Both drivers use address `0x52` on separate buses, with HSI16 kernel clocks
-and a 5 ms timeout per transfer. The shared EXTI15_10 handler checks both
+and a 5 ms transfer deadline. A failed transfer can spend up to another 1 ms
+waiting for STOP before the firmware resets the local I²C controller.
+The shared EXTI15_10 handler checks both
 pending lines independently, so simultaneous edges increment both counters.
 Stopping one motor masks only its own FG line.
+
+The board powers each motor's I²C pull-ups from its driver. If both bus
+lines read low during wake, the firmware raises SPEED to wake that driver.
+It drops SPEED once the driver accepts the sleep-disable write or the wake
+attempt times out. Verify the wake sequence with the motor phases disconnected.
 
 `motor1_profile` and `motor2_profile` are separate editable profiles. Motor 2
 initially uses Motor 1's settings: command 80, six pole pairs, and a 10000 RPM
 stop threshold. This assumes matching motors; verify the Motor 2 parameters
 on hardware before tuning its profile. Both motors begin startup after reset.
 Each has its own speed request, stop request, faults, telemetry, and trace.
-A fault stops the affected motor while the other services continue.
+After a fault the affected motor receives zero commands while the other
+services continue.
 
 ## Encoders 1 and 2
 
@@ -140,14 +160,15 @@ Both encoders use the AS5048A SPI interface on the schematic's ENC1 and ENC2
 connectors. Encoder 1 uses SPI1: PA4 is CSn, PA5 is SCK, PA6 is MISO, and PA7
 is MOSI. Encoder 2 uses SPI2: PB12 is CSn, PB13 is SCK, PB14 is MISO, and PB15
 is MOSI. Both run in mode 1 at 1 MHz with the current 16 MHz APB2/APB1 clocks.
-A separate CSn pulse surrounds
-each 16-bit frame. The driver checks even parity and the sensor's EF flag.
+A separate CSn pulse surrounds each 16-bit frame. The driver uses four
+frames to read diagnostics, magnitude, and angle and checks parity and EF.
 It reads the Clear Error Flag register after a sensor communication error.
 
 Each encoder service runs alongside both motor services. It reads angle,
 magnitude, and diagnostics every 5 ms after an initial 50 ms wait. Polling
-can be delayed by another foreground service. Each SPI frame has a 1 ms
-timeout. The DWT cycle counter provides one-microsecond chip-select timing.
+can be delayed by another foreground service. Each SPI frame has a 2 ms
+SysTick deadline. The cycle counter sets chip-select timing to 1 µs, and a
+stalled cycle counter causes a timing error when the deadline expires.
 
 Inspect `encoder1_debug` and `encoder2_debug` while turning each shaft.
 The records have identical fields and independent counters and diagnostics.
@@ -157,18 +178,20 @@ The records have identical fields and independent counters and diagnostics.
 | `.state`, `.angle_valid` | Expect `ENCODER_READY` and `true` for a usable angle. |
 | `.angle_raw` | 14-bit mechanical angle, 0 to 16383 per turn. |
 | `.angle_mdeg` | Angle in millidegrees. Divide by 1000 for degrees. |
+| `.diagnostics_valid` | The latest poll returned a complete sample. Check before using the magnet diagnostics. |
 | `.OCF` | Offset compensation finished. Must be true. |
 | `.COF` | CORDIC overflow. A set flag makes the angle invalid. |
 | `.CompLow`, `.CompHigh` | Magnetic field high and low warnings respectively. |
 | `.agc`, `.magnitude`, `.diagnostics` | Magnetic-field and sensor diagnostic readbacks. |
 | `.error`, `.last_register`, `.last_response`, `.spi` | Protocol error and latest SPI transfer diagnostic. |
+| `.error_clear_error` | Error from the Clear Error Flag exchange, when the sensor set EF. |
 | `.error_flags`, `.error_flags_valid` | Valid error-register bits 2/1/0 mean parity/invalid command/framing. |
 | `.valid_samples`, `.failed_samples`, `.last_valid_ms` | Successful samples, rejected polls, and time of the latest valid angle. |
 
 On a failed poll, `angle_valid` becomes false and the service retries after
 20 ms. Angle fields retain the last valid reading. Missing OCF or magnetic
-warnings also invalidate the reading. Each encoder publishes
-absolute angle. It does not calculate speed or modify sensor zero/OTP.
+warnings also invalidate the reading. Each encoder reports absolute angle
+against its sensor's stored zero reference.
 
 ## Laser on/off control
 
@@ -203,18 +226,23 @@ an off request needs running firmware to take effect.
 Open the firmware folder itself in VS Code so `${workspaceFolder}` points
 to the directory containing `platformio.ini`. Install the recommended
 PlatformIO and Cortex-Debug extensions. Set `cortex-debug.armToolchainPath`
-in your user settings or ignored `.vscode/settings.json` to the directory
-containing your installed Arm GDB, objdump, and nm executables. For example:
+to the directory containing Arm objdump and nm, and `cortex-debug.gdbPath`
+to a compatible GDB executable. Put machine-specific paths in your user
+settings or ignored `.vscode/settings.json`. For example, with MSYS2's
+UCRT64 multiarchitecture GDB and PlatformIO's Arm binary tools:
 
 ```json
 {
-    "cortex-debug.armToolchainPath": "C:/arm-gnu-toolchain/bin"
+    "cortex-debug.armToolchainPath": "C:/Users/YOUR_USER/.platformio/packages/toolchain-gccarmnoneeabi/bin",
+    "cortex-debug.gdbPath": "C:/msys64/ucrt64/bin/gdb-multiarch.exe"
 }
 ```
 
 Use a toolchain with GDB 9 or newer for Cortex-Debug 1.12.1; this setup was
-checked with the separately installed Arm toolchain, since the project's
-PlatformIO compiler package contains an older GDB. The shared launch uses
+checked with MSYS2 multiarchitecture GDB 18.1, since the project's
+PlatformIO compiler package contains an older GDB. Use `gdb-multiarch.exe`
+for the ARM target; the ordinary MSYS2 `gdb.exe` is a different debugger.
+The shared launch uses
 PlatformIO's default `${userHome}/.platformio` package directory for
 OpenOCD and the device SVD. Adapt those paths if your PlatformIO core
 directory differs.
@@ -239,8 +267,8 @@ debug configurations when rebuilding its IDE configuration.
 
 Every foreground pass services the laser, Motor 1, Encoder 1, Motor 2,
 and Encoder 2 in that order. Transfers are synchronous and bounded, so the
-5 ms encoder and 20 ms motor poll intervals are minimum waits, not guaranteed
-sample periods. Motor configuration sends several transfers in one pass.
+5 ms encoder and 20 ms motor poll intervals measure the wait between polls.
+Motor configuration handles one register per pass.
 Measure the combined service time on the board, including a disconnected
 device, before relying on a particular sampling rate.
 
